@@ -1,4 +1,4 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { Observable, tap } from 'rxjs';
@@ -68,14 +68,30 @@ export class AuthService {
     }
   }
 
-  logout(): void {
-    localStorage.removeItem(this.tokenKey);
-    localStorage.removeItem(this.loginKey);
-    localStorage.removeItem(this.nameKey);
+  clearSessionAndRedirect(): void {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(this.tokenKey);
+      localStorage.removeItem(this.loginKey);
+      localStorage.removeItem(this.nameKey);
+    }
     this.isAuthenticatedSignal.set(false);
     this.currentLoginSignal.set(null);
     this.currentNameSignal.set(null);
     this.router.navigate(['/sign-in']);
+  }
+
+  logout(): void {
+    const token = this.getToken();
+    if (token) {
+      this.http
+        .post(
+          `${API_BASE_URL}/auth/logout`,
+          {},
+          { headers: new HttpHeaders({ 'x-auth-token': token }) }
+        )
+        .subscribe({ error: () => {} });
+    }
+    this.clearSessionAndRedirect();
   }
 
   getToken(): string | null {

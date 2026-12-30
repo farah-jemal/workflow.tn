@@ -12,9 +12,9 @@ const userSchema = new mongoose.Schema({
         type: String,
         required: true
     },
-    token: {
-        type: String,
-        required: true
+    tokenHashes: {
+        type: [String],
+        default: []
     },
     fullName: {
         type: String,
@@ -25,6 +25,15 @@ const userSchema = new mongoose.Schema({
         notify48h: { type: Boolean, default: true },
         notify24h: { type: Boolean, default: true },
         notificationEmail: { type: String, trim: true, lowercase: true, default: "" }
+    }
+});
+
+userSchema.set("toJSON", {
+    transform: (_doc, ret) => {
+        delete ret.password;
+        delete ret.tokenHashes;
+        delete ret.token;
+        return ret;
     }
 });
 

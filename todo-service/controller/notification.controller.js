@@ -3,22 +3,14 @@ const mongoose = require('mongoose');
 const router = express.Router();
 const Todo = require('../model/model');
 const User = require('../model/user.model');
+const { authenticateRequest, requireAuth } = require('../middleware/auth.middleware');
+const { timingSafeStringEqual } = require('../utils/security');
 const {
     isMailerConfigured,
     getMailerMode,
     buildDeadlineEmailHtml,
     sendNotificationEmail
 } = require('../services/mailer.service');
-
-async function getAuthenticatedUser(req) {
-    const authHeader = req.headers['authorization'] || '';
-    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const token = (req.headers['x-auth-token'] || bearerToken || '').toString().trim();
-    if (!token) {
-        return null;
-    }
-    return User.findOne({ token });
-}
 
 function getEffectiveEmail(user) {
     const custom = (user.notificationPrefs?.notificationEmail || '').trim().toLowerCase();
@@ -133,15 +125,11 @@ async function processDeadlinesForUsers(usersList) {
 }
 
 // Récupérer les préférences de notification de l'utilisateur connecté
-router.get('/preferences', async (req, res) => {
+router.get('/preferences', requireAuth, async (req, res) => {
     try {
-        const user = await getAuthenticatedUser(req);
-        if (!user) {
-            return res.status(401).json({ message: 'Authentication required' });
-        }
         res.json({
-            prefs: normalizePrefs(user),
-            effectiveEmail: getEffectiveEmail(user),
+            prefs: normalizePrefs(req.user),
+            effectiveEmail: getEffectiveEmail(req.user),
             emailConfigured: isMailerConfigured()
         });
     } catch (err) {
@@ -150,15 +138,10 @@ router.get('/preferences', async (req, res) => {
 });
 
 // Mettre à jour les préférences de notification (24h / 48h / email personnalisé)
-router.put('/preferences', async (req, res) => {
+router.put('/preferences', requireAuth, async (req, res) => {
     try {
-        const user = await getAuthenticatedUser(req);
-        if (!user) {
-            return res.status(401).json({ message: 'Authentication required' });
-        }
-
-        const current = normalizePrefs(user);
-        user.notificationPrefs = {
+        const current = normalizePrefs(req.user);
+        req.user.notificationPrefs = {
             emailEnabled: req.body.emailEnabled ?? current.emailEnabled,
             notify48h: req.body.notify48h ?? current.notify48h,
             notify24h: req.body.notify24h ?? current.notify24h,
@@ -167,11 +150,11 @@ router.put('/preferences', async (req, res) => {
                     ? req.body.notificationEmail.trim().toLowerCase()
                     : current.notificationEmail
         };
-        await user.save();
+        await req.user.save();
 
         res.json({
-            prefs: normalizePrefs(user),
-            effectiveEmail: getEffectiveEmail(user),
+            prefs: normalizePrefs(req.user),
+            effectiveEmail: getEffectiveEmail(req.user),
             emailConfigured: isMailerConfigured()
         });
     } catch (err) {
@@ -180,21 +163,16 @@ router.put('/preferences', async (req, res) => {
 });
 
 // Envoyer un e-mail de test immédiat pour démonstration
-router.post('/test', async (req, res) => {
+router.post('/test', requireAuth, async (req, res) => {
     try {
-        const user = await getAuthenticatedUser(req);
-        if (!user) {
-            return res.status(401).json({ message: 'Authentication required' });
-        }
-
-        const toEmail = getEffectiveEmail(user);
+        const toEmail = getEffectiveEmail(req.user);
         if (!toEmail) {
             return res.status(400).json({
                 message: 'Veuillez renseigner une adresse e-mail valide dans les paramètres de notification.'
             });
         }
 
-        const urgentTodo = await Todo.findOne({ userLogin: user.login, done: false }).sort({ end_date: 1 });
+        const urgentTodo = await Todo.findOne({ userLogin: req.user.login, done: false }).sort({ end_date: 1 });
         const sampleTodo = urgentTodo || {
             name: 'Démo Rappel Deadline',
             description: 'Exemple de notification automatique envoyée avant la date limite.',
@@ -202,7 +180,7 @@ router.post('/test', async (req, res) => {
         };
 
         const htmlContent = buildDeadlineEmailHtml({
-            recipientName: user.fullName || user.login,
+            recipientName: req.user.fullName || req.user.login,
             items: [
                 {
                     todo: sampleTodo,
@@ -215,7 +193,7 @@ router.post('/test', async (req, res) => {
 
         const result = await sendNotificationEmail({
             toEmail,
-            toName: user.fullName || user.login,
+            toName: req.user.fullName || req.user.login,
             subject: `⏰ Test Rappel Deadline : ${sampleTodo.name}`,
             htmlContent
         });
@@ -225,7 +203,7 @@ router.post('/test', async (req, res) => {
             toEmail,
             message: result.sent
                 ? `E-mail de test envoyé avec succès à ${toEmail} !`
-                : `Aperçu généré pour ${toEmail}. Ajoutez RESEND_API_KEY sur Render pour l'envoi réel.`
+                : `Aperçu généré pour ${toEmail}. Configurez le serveur mail pour l'envoi réel.`
         });
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -233,12 +211,8 @@ router.post('/test', async (req, res) => {
 });
 
 // Envoyer un rappel manuel pour une tâche précise
-router.post('/send-reminder/:todoId', async (req, res) => {
+router.post('/send-reminder/:todoId', requireAuth, async (req, res) => {
     try {
-        const user = await getAuthenticatedUser(req);
-        if (!user) {
-            return res.status(401).json({ message: 'Authentication required' });
-        }
         if (!mongoose.Types.ObjectId.isValid(req.params.todoId)) {
             return res.status(404).json({ message: 'Todo not found' });
         }
@@ -247,11 +221,11 @@ router.post('/send-reminder/:todoId', async (req, res) => {
         if (!todo) {
             return res.status(404).json({ message: 'Todo not found' });
         }
-        if (todo.userLogin && todo.userLogin !== user.login) {
+        if (todo.userLogin !== req.user.login) {
             return res.status(403).json({ message: 'Access denied' });
         }
 
-        const toEmail = getEffectiveEmail(user);
+        const toEmail = getEffectiveEmail(req.user);
         if (!toEmail) {
             return res.status(400).json({
                 message: 'Ajoutez votre adresse e-mail dans les paramètres pour recevoir les rappels.'
@@ -263,14 +237,14 @@ router.post('/send-reminder/:todoId', async (req, res) => {
             hoursLeft <= 0 ? 'Échéance dépassée' : hoursLeft <= 24 ? 'Moins de 24h' : 'Rappel Deadline';
 
         const htmlContent = buildDeadlineEmailHtml({
-            recipientName: user.fullName || user.login,
+            recipientName: req.user.fullName || req.user.login,
             items: [{ todo, urgencyLabel, badgeColor: '#f43f5e' }],
             badgeLabel: 'Rappel Manuel'
         });
 
         const result = await sendNotificationEmail({
             toEmail,
-            toName: user.fullName || user.login,
+            toName: req.user.fullName || req.user.login,
             subject: `⏰ Rappel (${urgencyLabel}) : ${todo.name}`,
             htmlContent
         });
@@ -292,7 +266,7 @@ router.post('/send-reminder/:todoId', async (req, res) => {
             todo,
             message: result.sent
                 ? `Rappel envoyé à ${toEmail} !`
-                : `Mode aperçu (${toEmail}) : configurez RESEND_API_KEY sur Render pour l'envoi réel.`
+                : `Mode aperçu (${toEmail}) : configurez le serveur mail pour l'envoi réel.`
         });
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -305,15 +279,15 @@ router.post('/check-deadlines', async (req, res) => {
         const cronSecret = process.env.CRON_SECRET;
         const headerSecret = (req.headers['x-cron-secret'] || '').toString();
 
-        if (cronSecret && headerSecret === cronSecret) {
+        if (cronSecret && headerSecret && timingSafeStringEqual(headerSecret, cronSecret)) {
             const allUsers = await User.find();
             const summary = await processDeadlinesForUsers(allUsers);
             return res.json(summary);
         }
 
-        const user = await getAuthenticatedUser(req);
-        if (user) {
-            const summary = await processDeadlinesForUsers([user]);
+        const auth = await authenticateRequest(req);
+        if (auth) {
+            const summary = await processDeadlinesForUsers([auth.user]);
             return res.json(summary);
         }
 
